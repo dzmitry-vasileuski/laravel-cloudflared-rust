@@ -69,7 +69,7 @@ pub(crate) struct Route {
 struct Inner {
     switch: Switch,
     hot_file: PathBuf,
-    project: String,
+    project: Vec<String>,
     client: OnceLock<Option<Client<Connector, Body>>>,
     look: Mutex<Option<Look>>,
     sockets: Mutex<Vec<AbortHandle>>,
@@ -91,7 +91,7 @@ impl Vite {
         Self(Arc::new(Inner {
             switch,
             hot_file,
-            project: project_prefix(project),
+            project: project_prefixes(project),
             client: OnceLock::new(),
             look: Mutex::default(),
             sockets: Mutex::default(),
@@ -149,7 +149,8 @@ impl Vite {
     pub(crate) fn offered(&self, request: &Request) -> Option<Parts> {
         let path = request.uri().path();
         let served = matches!(*request.method(), Method::GET | Method::HEAD)
-            && (VITE_PATHS.iter().any(|prefix| path.starts_with(prefix)) || path.starts_with(&self.0.project));
+            && (VITE_PATHS.iter().any(|prefix| path.starts_with(prefix))
+                || self.0.project.iter().any(|prefix| path.starts_with(prefix)));
         served.then(|| {
             let (mut parts, ()) = Request::new(()).into_parts();
             parts.method = request.method().clone();
@@ -232,11 +233,17 @@ fn client() -> Option<Client<Connector, Body>> {
     Some(Client::builder(TokioExecutor::new()).build(connector))
 }
 
-fn project_prefix(project: &Path) -> String {
-    let project = std::fs::canonicalize(project)
-        .or_else(|_| std::path::absolute(project))
-        .unwrap_or_else(|_| project.to_path_buf());
-    url_path(&project.display().to_string())
+fn project_prefixes(project: &Path) -> Vec<String> {
+    let mut prefixes: Vec<String> = [std::path::absolute(project), std::fs::canonicalize(project)]
+        .into_iter()
+        .flatten()
+        .map(|directory| url_path(&directory.display().to_string()))
+        .collect();
+    if prefixes.is_empty() {
+        prefixes.push(url_path(&project.display().to_string()));
+    }
+    prefixes.dedup();
+    prefixes
 }
 
 fn url_path(directory: &str) -> String {
@@ -375,7 +382,23 @@ mod tests {
     fn a_relative_project_directory_is_matched_by_its_absolute_path() {
         let current = std::env::current_dir().expect("a working directory");
 
-        assert_eq!(project_prefix(Path::new(".")), url_path(&current.display().to_string()));
+        assert!(project_prefixes(Path::new(".")).contains(&url_path(&current.display().to_string())));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_project_directory_is_matched_by_both_of_its_paths() {
+        let root = std::env::temp_dir().join(format!("cloudflared-project-{}", std::process::id()));
+        let (real, link) = (root.join("real"), root.join("link"));
+        std::fs::create_dir_all(&real).expect("a project directory");
+        std::os::unix::fs::symlink(&real, &link).expect("a link to the project directory");
+        let canonical = std::fs::canonicalize(&real).expect("the real project directory");
+
+        let prefixes = project_prefixes(&link);
+        std::fs::remove_dir_all(&root).expect("the directories are removed");
+
+        assert!(prefixes.contains(&url_path(&link.display().to_string())));
+        assert!(prefixes.contains(&url_path(&canonical.display().to_string())));
     }
 
     #[test]
