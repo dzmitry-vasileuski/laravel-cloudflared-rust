@@ -1,0 +1,45 @@
+[package]
+name = "vasileuski-laravel-cloudflared"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "A public https address for a local Laravel for Rust application, through a Cloudflare Quick Tunnel"
+license = "MIT"
+repository = "https://github.com/dzmitry-vasileuski/laravel-cloudflared-rust"
+readme = "README.md"
+keywords = ["laravel", "laravel-rust", "cloudflare", "cloudflared", "tunnel"]
+categories = ["development-tools", "web-programming::http-server"]
+include = ["src/**", "Cargo.toml", "README.md", "CHANGELOG.md", "LICENSE"]
+
+[lib]
+name = "cloudflared"
+
+[dependencies]
+laravel-rust = { version = ">=0.1, <0.3", default-features = false }
+axum = { version = "0.8", default-features = false }
+flate2 = "1"
+http-body = "1"
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-rustls = { version = "0.27", default-features = false, features = ["http1", "native-tokio", "ring", "tls12"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "tokio"] }
+qrcode = { version = "0.14", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive", "rc"] }
+serde_json = "1"
+tokio = { version = "1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+tower = "0.5"
+tracing = "0.1"
+
+[dev-dependencies]
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
