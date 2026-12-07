@@ -379,13 +379,23 @@ async fn a_stopping_server_waits_for_cloudflared_to_finish(app: Application) {
         .assert_error_output_contains("It opens when you run `laravel dev` or `laravel serve`.");
 }
 
+fn a_process_that_ps_names_cloudflared() -> std::process::Child {
+    let (binary, _) = cloudflared("sleep 30");
+    let argument = if cfg!(target_os = "macos") {
+        std::fs::copy("/bin/sleep", &binary).expect("a program named cloudflared");
+        "30"
+    } else {
+        "tunnel"
+    };
+    std::process::Command::new(&binary)
+        .arg(argument)
+        .spawn()
+        .expect("a leftover cloudflared")
+}
+
 #[laravel::test(app = open_for_long)]
 async fn a_cloudflared_left_by_a_crashed_server_is_stopped_first(app: Application) {
-    let (leftover_binary, _) = cloudflared("sleep 30");
-    let leftover = std::process::Command::new(&leftover_binary)
-        .arg("tunnel")
-        .spawn()
-        .expect("a leftover cloudflared");
+    let leftover = a_process_that_ps_names_cloudflared();
     let leftover_id = leftover.id();
     let leftover = std::sync::Mutex::new(leftover);
     app.command("cloudflared:enable").await.assert_successful();

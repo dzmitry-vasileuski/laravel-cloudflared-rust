@@ -46,7 +46,12 @@ impl Store {
 
     pub(crate) fn open_or_create(&self, name: &str) -> io::Result<File> {
         fs::create_dir_all(&self.directory)?;
-        OpenOptions::new().create(true).append(true).open(self.path(name))
+        OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.path(name))
     }
 
     pub(crate) fn remove(&self, name: &str) -> io::Result<()> {
