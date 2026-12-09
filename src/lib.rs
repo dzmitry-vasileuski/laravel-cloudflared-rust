@@ -10,6 +10,7 @@ mod qr;
 mod sse;
 mod status;
 mod store;
+mod supervisor;
 mod switch;
 mod tunnel;
 mod visits;
@@ -24,7 +25,9 @@ use laravel::http::{MiddlewareConfig, layer};
 use laravel::time::ToSpan;
 
 pub use crate::config::{CloudflaredConfig, Protocol};
+use crate::status::Status;
 use crate::store::Store;
+use crate::supervisor::Supervisor;
 use crate::switch::Switch;
 pub use crate::tunnel::Tunnel;
 use crate::visits::TunnelVisits;
@@ -46,20 +49,19 @@ const CLOSING_TICK: &str = "cloudflared:close";
 const STATE_DIRECTORY: &str = "framework/cloudflared";
 const LOOPBACK: [&str; 2] = ["127.0.0.1", "::1"];
 
-async fn sync(tunnel: Inject<Tunnel>) -> laravel::Result<()> {
-    tunnel.sync().await
+async fn sync(supervisor: Inject<Supervisor>) -> laravel::Result<()> {
+    supervisor.sync().await
 }
 
-async fn close(tunnel: Inject<Tunnel>) {
-    tunnel.shut_down().await;
+async fn close(supervisor: Inject<Supervisor>) {
+    supervisor.shut_down().await;
 }
 
 fn trust_loopback(middleware: &mut MiddlewareConfig) {
     let chosen = std::mem::take(&mut middleware.proxies);
-    let application_chose = format!("{chosen:?}") != format!("{:?}", middleware.proxies);
-    if application_chose {
-        middleware.proxies = chosen;
-    } else {
+    let unset = std::mem::discriminant(&chosen) == std::mem::discriminant(&middleware.proxies);
+    middleware.proxies = chosen;
+    if unset {
         middleware.trust_proxies(LOOPBACK);
     }
 }
@@ -89,18 +91,28 @@ impl ServiceProvider for CloudflaredServiceProvider {
         let grace_period = *server.shutdown_timeout;
         let store = Store::new(app.config().app.storage_path(STATE_DIRECTORY));
         let switch = Switch::new(store.clone());
-        let trust_proxies = config.trust_proxies;
-        let sse = config.sse;
-        let tunnel = Tunnel::new(config, origin, grace_period, switch.clone(), store);
+        let status = Status::new(store.clone());
+        let mut local = None;
 
         if app.config().app.env.is_local() {
-            let vite = Vite::new(switch, app.config().app.public_path("hot"), &app.config().app.base_path);
+            let supervisor = Supervisor::new(config.clone(), origin.clone(), grace_period, switch.clone(), store);
+            let vite = Vite::new(
+                switch.clone(),
+                app.config().app.public_path("hot"),
+                &app.config().app.base_path,
+            );
             let middleware = app.middleware();
-            if trust_proxies {
+            if config.trust_proxies {
                 trust_loopback(middleware);
             }
-            middleware.prepend(layer(TunnelVisits::new(tunnel.public_url(), vite.clone(), sse)));
+            middleware.prepend(layer(TunnelVisits::new(
+                supervisor.public_url(),
+                vite.clone(),
+                config.sse,
+            )));
 
+            local = Some(supervisor.local());
+            app.instance(supervisor);
             app.instance(vite);
             app.discover(env!("CARGO_CRATE_NAME"));
             app.ticks()
@@ -114,6 +126,6 @@ impl ServiceProvider for CloudflaredServiceProvider {
                 .run_on_shutdown()
                 .when(Host::is_server);
         }
-        app.instance(tunnel);
+        app.instance(Tunnel::new(config, origin, switch, status, local));
     }
 }

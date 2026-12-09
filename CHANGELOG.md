@@ -1,5 +1,23 @@
 # Changelog
 
+## 0.2.0 - 2026-12-09
+
+### Added
+
+- `cloudflared:enable --public` to open the tunnel to anyone with the link and remove the allowed emails without a question.
+- `CLOUDFLARED_DOMAIN` is documented, and `CloudflaredConfig::domain` is public.
+
+### Changed
+
+- `Tunnel::url()` and `Tunnel::is_running()` answer in every process of the application, so a console command or a queue worker reads the tunnel that the server runs. Before, they answered only inside that server.
+- `cloudflared:enable` without `--allow` asks before it removes the allowed emails of an earlier run, and keeps them when you decline or when nobody can answer. Before, it removed them and warned afterwards.
+- `qrcode` is updated to 0.15.
+
+### Fixed
+
+- A `cloudflared` that started after a crashed server last recorded its status is no longer stopped as that server's leftover, on Linux and macOS.
+- An application's own trusted proxies are recognised by their value instead of by their debug output.
+
 ## 0.1.0 - 2026-12-07
 
 ### Added

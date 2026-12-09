@@ -1,6 +1,7 @@
 use std::fs::{self, File, OpenOptions};
 use std::io;
 use std::path::PathBuf;
+use std::time::SystemTime;
 
 use serde::Serialize;
 use serde::de::DeserializeOwned;
@@ -21,6 +22,10 @@ impl Store {
 
     pub(crate) fn exists(&self, name: &str) -> bool {
         self.path(name).exists()
+    }
+
+    pub(crate) fn modified(&self, name: &str) -> Option<SystemTime> {
+        fs::metadata(self.path(name)).ok()?.modified().ok()
     }
 
     pub(crate) fn read<T: DeserializeOwned>(&self, name: &str) -> Option<T> {

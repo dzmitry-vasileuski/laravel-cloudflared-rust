@@ -95,7 +95,7 @@ A plain dependency is compiled into every build, including production ones where
 
 ```toml
 [dependencies]
-vasileuski-laravel-cloudflared = { version = "0.1", optional = true }
+vasileuski-laravel-cloudflared = { version = "0.2", optional = true }
 
 [features]
 tunnel = ["dep:vasileuski-laravel-cloudflared"]
@@ -141,7 +141,7 @@ When the server is already running, `cloudflared:enable` waits until the tunnel 
 - The address is announced once it works. The package waits until `cloudflared` has connected and the address resolves in DNS. Only then does it print the address, return it from `Tunnel::url()` and dispatch `TunnelOpened`.
 - The DNS check doesn't go through your resolver first, because a resolver that is asked too early caches the address as missing. The package asks `cloudflare-dns.com` for the nameservers of `trycloudflare.com` and queries those directly. When they can't be reached, it waits three seconds instead. `CLOUDFLARED_DNS_CHECK=false` turns the check off.
 - When `cloudflared` exits, the server starts it again after `CLOUDFLARED_RESTART_SECONDS`. Starts that fail, such as when Cloudflare rate-limits new tunnels, back off up to five minutes.
-- When the server stops or the tunnel is disabled, `cloudflared` gets the server's shutdown timeout to finish the requests in progress. A `cloudflared` that a crashed server left running is stopped when the next server starts.
+- When the server stops or the tunnel is disabled, `cloudflared` gets the server's shutdown timeout to finish the requests in progress. A `cloudflared` that a crashed server left running is stopped when the next server starts. On Linux and macOS, a `cloudflared` that started after the crashed server last recorded its status is left alone, because it isn't the package's own.
 - One server runs the tunnel. The first server of an application holds a lock file in `storage/framework/cloudflared`. A second server doesn't open a tunnel, says so when the tunnel is enabled, and takes over when the first one stops.
 - The package runs `cloudflared` with a configuration file of its own, so your `~/.cloudflared/config.yml` is neither used nor changed.
 
@@ -179,18 +179,18 @@ Visitors enter their email, and Cloudflare sends a one-time PIN to the addresses
 
 Visitors sign in through a browser, so webhooks and API clients can't get through an address with an allowlist.
 
-Running `cloudflared:enable` again without `--allow` removes the list. The command warns that the tunnel is public again, and the tunnel restarts at a new address.
+Running `cloudflared:enable` again without `--allow` asks before it removes the list, and keeps the list when you decline or when nobody can answer. Pass `--public` to remove it without the question. When the list is removed, the tunnel restarts at a new address that anyone with the link can open.
 
 ## Using the address in your code
 
 During a request that comes through the tunnel, the URLs your application generates use the tunnel's `https` address, because the package trusts `cloudflared` as a local proxy.
 
-Outside a request, inject `Tunnel` to read the tunnel's state:
+Outside a request, inject `Tunnel` to read the tunnel's state. It answers in every process of the application, so a console command or a queue worker reads the tunnel that the server runs:
 
 | Method | Returns |
 | --- | --- |
 | `Tunnel::url()` | The public address, or `None` until the tunnel is open and announced |
-| `Tunnel::is_running()` | Whether this server runs `cloudflared` now, open or still opening |
+| `Tunnel::is_running()` | Whether a server of this application runs `cloudflared` now, open or still opening |
 | `Tunnel::origin()` | The local address the tunnel points at, such as `http://127.0.0.1:8000` |
 
 ```rust
@@ -243,12 +243,12 @@ Cloudflare holds back a `GET` response of a Quick Tunnel until it ends, which br
 
 | Command | Does |
 | --- | --- |
-| `cloudflared:enable` | Enables the tunnel and, when the server runs, waits until it is open. Takes [`--vite`](#hot-reload-with-vite) and [`--allow <EMAIL>`](#limiting-who-can-open-it) |
+| `cloudflared:enable` | Enables the tunnel and, when the server runs, waits until it is open. Takes [`--vite`](#hot-reload-with-vite), [`--allow <EMAIL>`](#limiting-who-can-open-it) and [`--public`](#limiting-who-can-open-it) |
 | `cloudflared:status` | Shows whether the tunnel is enabled and where it is open. Exits with 1 unless it is open |
 | `cloudflared:share` | Prints the address with a QR code |
 | `cloudflared:disable` | Closes the tunnel and keeps it closed |
 
-`cloudflared:enable` replaces the settings of the previous run, so pass `--vite` and `--allow` each time you want them. It refuses to enable the tunnel until `cloudflared` is installed. The commands exist only in the `local` environment.
+`cloudflared:enable` replaces the settings of the previous run, so pass `--vite` and `--allow` each time you want them. Only the allowed emails are never dropped silently: the command asks first unless you pass `--public`. It refuses to enable the tunnel until `cloudflared` is installed. The commands exist only in the `local` environment.
 
 ## Configuration
 
@@ -257,6 +257,7 @@ Every option is an environment variable with a default, so the package runs with
 | Variable | Default | Meaning |
 | --- | --- | --- |
 | `CLOUDFLARED_BINARY` | `cloudflared` | The `cloudflared` program, as a name on your `PATH` or a path |
+| `CLOUDFLARED_DOMAIN` | `trycloudflare.com` | The domain of Quick Tunnel addresses. The package reads the tunnel's address from `cloudflared` only under this domain; change it only if Cloudflare changes theirs |
 | `CLOUDFLARED_PROTOCOL` | `auto` | How `cloudflared` connects to Cloudflare: `auto`, `http2` or `quic`. Try `http2` on networks that block UDP |
 | `CLOUDFLARED_RESTART_SECONDS` | `10` | Wait before reopening a tunnel that closed; failed starts back off from it up to 5 minutes |
 | `CLOUDFLARED_ENABLE_WAIT_SECONDS` | `45` | How long `cloudflared:enable` waits for the tunnel to open |
@@ -301,7 +302,7 @@ All of this is added only in the `local` environment.
 
 - A tick that runs every two seconds in the server. It starts, restarts or stops `cloudflared` to match what you enabled.
 - A global middleware, ahead of routing. It acts only on requests whose `Host` is the tunnel's address. It sends Vite's requests to Vite when Vite is shared, keeps Server-Sent Events streaming, and warns when the requests in flight approach the limit of a Quick Tunnel. It is a raw `tower` layer instead of a `#[middleware]` function, because Vite's paths have no routes to attach to and the hot-reload socket needs the connection upgrade.
-- `127.0.0.1` and `::1` as trusted proxies, so the `X-Forwarded-*` headers from `cloudflared` make links `https`. The package skips this when your application chose its own trusted proxies before the provider was added, or when `CLOUDFLARED_TRUST_PROXIES` is `false`.
+- `127.0.0.1` and `::1` as trusted proxies, so the `X-Forwarded-*` headers from `cloudflared` make links `https`. The package skips this when your application already chose its own trusted proxies with `trust_proxies`, or when `CLOUDFLARED_TRUST_PROXIES` is `false`.
 - Files in `storage/framework/cloudflared`: your settings, the tunnel's current status, the lock of the server that runs the tunnel, and the configuration file `cloudflared` runs with.
 
 ## Limits of Quick Tunnels

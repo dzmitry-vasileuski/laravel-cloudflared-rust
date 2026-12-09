@@ -1,11 +1,13 @@
 use std::fs::{File, TryLockError};
 use std::io;
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use crate::dns::DnsLag;
+use crate::dns::{self, DnsLag};
 use crate::store::Store;
+use crate::vite::VITE_SHARED;
 
 const FILE: &str = "status";
 const LOCK: &str = "lock";
@@ -42,6 +44,24 @@ impl Phase {
             Self::Idle | Self::Starting | Self::Resolving { .. } | Self::Failed { .. } => None,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Note {
+    pub(crate) warns: bool,
+    pub(crate) text: String,
+}
+
+pub(crate) fn open_notes(url: &str, lag: Option<DnsLag>, shares_vite: bool) -> Vec<Note> {
+    let lag = lag.map(|lag| Note {
+        warns: !lag.passes_by_itself(),
+        text: lag.caveat(dns::host(url)),
+    });
+    let vite = shares_vite.then(|| Note {
+        warns: false,
+        text: VITE_SHARED.to_owned(),
+    });
+    lag.into_iter().chain(vite).collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,6 +104,10 @@ impl Status {
 
     pub(crate) fn last(&self) -> Option<Report> {
         self.store.read(FILE)
+    }
+
+    pub(crate) fn recorded(&self) -> Option<SystemTime> {
+        self.store.modified(FILE)
     }
 
     pub(crate) fn live(&self) -> Option<Report> {
@@ -155,6 +179,18 @@ mod tests {
 
         assert!(text.contains(r#""phase":"open""#), "{text}");
         assert_eq!(serde_json::from_str::<Report>(&text).ok(), Some(written));
+    }
+
+    #[test]
+    fn an_open_tunnel_is_described_by_its_dns_lag_and_shared_vite() {
+        let url = "https://a.trycloudflare.com";
+
+        assert_eq!(open_notes(url, None, false), []);
+        let notes = open_notes(url, Some(DnsLag::Unpublished), true);
+        assert_eq!(notes.iter().map(|note| note.warns).collect::<Vec<_>>(), [true, false]);
+        assert!(notes[0].text.contains("`a.trycloudflare.com`"), "{}", notes[0].text);
+        assert_eq!(notes[1].text, VITE_SHARED);
+        assert!(!open_notes(url, Some(DnsLag::Stale), false)[0].warns);
     }
 
     #[test]

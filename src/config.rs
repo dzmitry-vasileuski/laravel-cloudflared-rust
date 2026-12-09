@@ -43,7 +43,7 @@ pub struct CloudflaredConfig {
     #[env("CLOUDFLARED_BINARY", default = "cloudflared")]
     pub binary: String,
     #[env("CLOUDFLARED_DOMAIN", default = "trycloudflare.com")]
-    pub(crate) domain: String,
+    pub domain: String,
     #[env("CLOUDFLARED_RESTART_SECONDS", seconds, default = 10)]
     pub restart: ExactDuration,
     #[env("CLOUDFLARED_ENABLE_WAIT_SECONDS", seconds, default = 45)]

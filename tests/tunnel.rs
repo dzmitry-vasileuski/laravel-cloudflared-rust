@@ -258,6 +258,29 @@ async fn an_address_left_by_a_stopped_server_is_not_reported(app: Application) {
 }
 
 #[laravel::test(app = local)]
+async fn the_address_of_a_tunnel_that_another_server_runs_is_read_from_its_status(app: Application) {
+    let _processes = process::fake();
+    let tunnel = app.resolve::<Tunnel>().await;
+    app.command("cloudflared:enable").await.assert_successful();
+    std::fs::write(
+        state("status"),
+        format!(r#"{{"cloudflared":42,"allowed":[],"phase":"open","url":"{TUNNEL_URL}","lag":null}}"#),
+    )
+    .expect("the status of another server");
+    assert_eq!(tunnel.url(), None);
+
+    let another_server = std::fs::File::create(state("lock")).expect("a lock file");
+    another_server.try_lock().expect("the lock of another server");
+
+    assert_eq!(tunnel.url().as_deref(), Some(TUNNEL_URL));
+    assert!(tunnel.is_running());
+
+    drop(another_server);
+    assert_eq!(tunnel.url(), None);
+    assert!(!tunnel.is_running());
+}
+
+#[laravel::test(app = local)]
 async fn links_use_https_on_the_tunnel_host_in_the_local_environment(app: Application) {
     assert_eq!(
         through_the_tunnel(&app).await.as_deref(),
@@ -414,4 +437,29 @@ async fn a_cloudflared_left_by_a_crashed_server_is_stopped_first(app: Applicatio
         .await,
         "the leftover cloudflared kept running"
     );
+}
+
+#[laravel::test(app = open_for_long)]
+async fn a_cloudflared_that_started_after_the_crashed_server_is_left_running(app: Application) {
+    let mut unrelated = a_process_that_ps_names_cloudflared();
+    app.command("cloudflared:enable").await.assert_successful();
+    std::fs::write(
+        state("status"),
+        format!(
+            r#"{{"cloudflared":{},"allowed":[],"phase":"starting"}}"#,
+            unrelated.id()
+        ),
+    )
+    .expect("an old status");
+    std::fs::File::options()
+        .write(true)
+        .open(state("status"))
+        .and_then(|status| status.set_modified(std::time::SystemTime::now() - Duration::from_secs(3600)))
+        .expect("a status from an hour ago");
+
+    open(&app).await;
+
+    let still_running = matches!(unrelated.try_wait(), Ok(None));
+    unrelated.kill().expect("the unrelated cloudflared stops");
+    assert!(still_running, "a cloudflared the server never started was stopped");
 }

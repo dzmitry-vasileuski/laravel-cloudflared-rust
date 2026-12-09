@@ -7,6 +7,8 @@ use common::{BINARY, calls, cloudflared, configure, eventually, quick_tunnel};
 use laravel::process;
 use laravel::testing::prelude::*;
 
+const OPEN_TO_ANYONE: &str = "Remove the allowed emails and open the tunnel to anyone with the link?";
+
 fn quick() -> Application {
     configure(&[]).create()
 }
@@ -51,7 +53,7 @@ async fn something_that_is_not_an_email_is_refused_before_cloudflare_sees_it(app
 }
 
 #[laravel::test(app = quick)]
-async fn enabling_again_without_the_allowed_emails_says_the_tunnel_became_public(app: Application) {
+async fn enabling_again_without_the_allowed_emails_asks_before_the_tunnel_becomes_public(app: Application) {
     let _processes = process::fake();
 
     app.command("cloudflared:enable --allow a@x.com")
@@ -59,13 +61,59 @@ async fn enabling_again_without_the_allowed_emails_says_the_tunnel_became_public
         .assert_successful()
         .assert_error_output_missing("was removed");
     app.command("cloudflared:enable")
+        .expects_confirmation(OPEN_TO_ANYONE, true)
         .await
         .assert_successful()
+        .assert_error_output_contains("anyone with the link instead of `a@x.com`")
         .assert_error_output_contains("The list of allowed emails was removed");
     app.command("cloudflared:enable")
         .await
         .assert_successful()
         .assert_error_output_missing("was removed");
+}
+
+#[laravel::test(app = quick)]
+async fn declining_keeps_the_allowed_emails(app: Application) {
+    let processes = process::fake().with("cloudflared tunnel *", "");
+
+    app.command("cloudflared:enable --allow a@x.com")
+        .await
+        .assert_successful();
+    app.command("cloudflared:enable")
+        .expects_confirmation(OPEN_TO_ANYONE, false)
+        .await
+        .assert_successful()
+        .assert_error_output_contains("The list of allowed emails was kept.")
+        .assert_error_output_contains("Only `a@x.com` can open it");
+    app.tick(TICK).await.expect("the tunnel starts");
+
+    processes.assert_ran(&quick_tunnel("20s --allowed-mail a@x.com"));
+}
+
+#[laravel::test(app = quick)]
+async fn the_public_option_removes_the_allowed_emails_without_asking(app: Application) {
+    let processes = process::fake().with("cloudflared tunnel *", "");
+
+    app.command("cloudflared:enable --allow a@x.com")
+        .await
+        .assert_successful();
+    app.command("cloudflared:enable --public")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("The list of allowed emails was removed");
+    app.tick(TICK).await.expect("the tunnel starts");
+
+    processes.assert_ran(&quick_tunnel("20s"));
+}
+
+#[laravel::test(app = quick)]
+async fn a_public_tunnel_cannot_also_list_allowed_emails(app: Application) {
+    let _processes = process::fake();
+
+    app.command("cloudflared:enable --public --allow a@x.com")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("`--public` and `--allow` can't be used together");
 }
 
 #[laravel::test(app = staying_up)]

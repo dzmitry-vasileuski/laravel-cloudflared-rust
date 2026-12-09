@@ -6,12 +6,14 @@ use laravel::container::Inject;
 use crate::allowlist;
 use crate::config::CloudflaredConfig;
 use crate::dns::{self, DnsLag};
-use crate::status::Phase;
+use crate::status::{Phase, open_notes};
+use crate::supervisor::{NAME, OPENS_WITH_THE_SERVER, is_installed, missing};
 use crate::switch::{Saved, Settings, UNREADABLE};
-use crate::tunnel::{NAME, OPENS_WITH_THE_SERVER, Tunnel, is_installed, missing};
-use crate::vite::{UNSHARED_VITE, VITE_SHARED, Vite};
+use crate::tunnel::Tunnel;
+use crate::vite::{UNSHARED_VITE, Vite};
 
 const VITE_RISKS_URL: &str = "https://developers.cloudflare.com/workers/local-development/local-dev-tunnels/";
+const OPEN_TO_ANYONE: &str = "Remove the allowed emails and open the tunnel to anyone with the link?";
 const POLL: Duration = Duration::from_millis(200);
 const OPEN: u8 = 0;
 const NOT_OPEN: u8 = 1;
@@ -26,28 +28,42 @@ pub async fn enable(
     /// Repeat it or separate emails with commas; `*@example.com` allows a whole domain.
     #[arg(long = "allow", value_name = "EMAIL")]
     allow: Vec<String>,
+    /// Open the tunnel to anyone with the link, removing the allowed emails of an earlier run without asking.
+    #[arg(long)]
+    public: bool,
     console: &mut Console,
     tunnel: Inject<Tunnel>,
     vite_server: Inject<Vite>,
 ) -> laravel::Result<()> {
-    let allowed = allowlist::parse(&allow)?;
+    let mut allowed = allowlist::parse(&allow)?;
+    if public && !allowed.is_empty() {
+        return Err(laravel::Error::msg(
+            "`--public` and `--allow` can't be used together; pass only one of them",
+        ));
+    }
     if !is_installed(&tunnel.config().binary).await {
         return Err(laravel::Error::msg(missing()));
+    }
+
+    let previous = tunnel
+        .switch()
+        .settings()
+        .map(|previous| previous.allowed)
+        .unwrap_or_default();
+    let becomes_public = allowed.is_empty() && !previous.is_empty();
+    if becomes_public && !public && !confirm_opening_to_anyone(console, &previous).await? {
+        allowed = previous;
     }
 
     let settings = Settings {
         vite: vite && confirm_sharing_vite(console, allowed.is_empty()).await?,
         allowed,
     };
-    let was_private = tunnel
-        .switch()
-        .settings()
-        .is_some_and(|previous| !previous.allowed.is_empty());
     tunnel.switch().enable(&settings)?;
-    if was_private && settings.allowed.is_empty() {
-        console.warn(
-            "The list of allowed emails was removed, so anyone with the link can open the tunnel.\nPass `--allow` again to keep it private.",
-        );
+    if becomes_public && settings.allowed.is_empty() {
+        console.warn("The list of allowed emails was removed, so anyone with the link can open the tunnel.");
+    } else if becomes_public {
+        console.info("The list of allowed emails was kept.");
     }
 
     if tunnel.status().live().is_some() {
@@ -74,7 +90,7 @@ async fn wait_until_open(console: &mut Console, tunnel: &Tunnel, settings: &Sett
         match phase {
             Some(Phase::Open { url, lag }) => {
                 spinner.finish(format!("{NAME} enabled."))?;
-                open_at(console, &url, lag, settings.vite);
+                report_open(console, &url, lag, settings.vite);
                 return Ok(());
             }
             Some(Phase::Failed { error }) => {
@@ -130,7 +146,7 @@ pub async fn status(console: &mut Console, tunnel: Inject<Tunnel>, vite_server: 
     let exit_code = match tunnel.status().live().map(|report| report.phase) {
         Some(Phase::Open { url, lag }) => {
             console.info(format!("{NAME} enabled."));
-            open_at(console, &url, lag, settings.vite);
+            report_open(console, &url, lag, settings.vite);
             OPEN
         }
         Some(Phase::Resolving { url }) => {
@@ -192,24 +208,36 @@ async fn confirm_sharing_vite(console: &mut Console, public: bool) -> laravel::R
         .await?)
 }
 
-fn open_at(console: &mut Console, url: &str, lag: Option<DnsLag>, shares_vite: bool) {
+async fn confirm_opening_to_anyone(console: &mut Console, allowed: &[String]) -> laravel::Result<bool> {
+    console.warn(format!(
+        "Without `--allow`, the tunnel opens to anyone with the link instead of {}.\nPass `--public` to skip this question.",
+        quoted(allowed)
+    ));
+    console.new_line();
+    Ok(console.confirm(OPEN_TO_ANYONE).default(false).await?)
+}
+
+fn report_open(console: &mut Console, url: &str, lag: Option<DnsLag>, shares_vite: bool) {
     console.line(url);
-    match lag {
-        Some(lag) if lag.passes_by_itself() => console.info(lag.caveat(dns::host(url))),
-        Some(lag) => console.warn(lag.caveat(dns::host(url))),
-        None => {}
+    for note in open_notes(url, lag, shares_vite) {
+        if note.warns {
+            console.warn(note.text);
+        } else {
+            console.info(note.text);
+        }
     }
-    if shares_vite {
-        console.info(VITE_SHARED);
-    }
+}
+
+fn quoted(allowed: &[String]) -> String {
+    let allowed: Vec<String> = allowed.iter().map(|email| format!("`{email}`")).collect();
+    allowed.join(", ")
 }
 
 fn report_allowed(console: &mut Console, settings: &Settings) {
     if !settings.allowed.is_empty() {
-        let allowed: Vec<String> = settings.allowed.iter().map(|email| format!("`{email}`")).collect();
         console.info(format!(
             "Only {} can open it, after a one-time PIN.",
-            allowed.join(", ")
+            quoted(&settings.allowed)
         ));
     }
 }

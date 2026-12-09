@@ -14,7 +14,7 @@ use tower::{Layer, Service, ServiceExt};
 
 use crate::announce;
 use crate::sse;
-use crate::tunnel::{NAME, PublicUrl};
+use crate::supervisor::{NAME, PublicUrl};
 use crate::vite::{self, UNSHARED_VITE, Vite};
 
 const IN_FLIGHT_LIMIT: usize = 200;
